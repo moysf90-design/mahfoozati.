@@ -1,8 +1,8 @@
-const C = 'mahfoozati-v2';
+const C = 'mahfoozati-v3';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(C).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(C).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -20,7 +20,7 @@ self.addEventListener('fetch', e => {
   if (u.origin !== location.origin) return;
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then(r => {
-      const net = fetch(e.request)
+      const net = fetch(e.request.url, { cache: 'no-cache' })
         .then(res => {
           if (res.ok) {
             const cp = res.clone();
