@@ -49,6 +49,16 @@ function platOf(url) {
 }
 function host(u) { try { return new URL(u).hostname.replace(/^www\./, '') + new URL(u).pathname.slice(0, 40); } catch (e) { return u; } }
 
+// مفتاح للمقارنة: نتجاهل باراميترات التتبع إلا في يوتيوب
+function urlKey(s) {
+  try {
+    const u = new URL(s);
+    const h = u.hostname.replace(/^www\./, '').toLowerCase();
+    const keep = /(youtube\.com|youtu\.be)$/.test(h) ? u.search : '';
+    return (h + u.pathname + keep).replace(/\/$/, '').toLowerCase();
+  } catch (e) { return String(s); }
+}
+
 // null = غير صالح، '' = فاضي
 function cleanUrl(s) {
   s = String(s || '').trim();
@@ -241,6 +251,7 @@ function card(i, showLists, mode, k, n) {
       <button class="btn" data-act="mv" data-d="down" data-id="${id}" ${k === n - 1 ? 'disabled' : ''}>↓</button>`;
   } else if (!mode) {
     acts = `${i.url ? `<a class="btn pri" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">فتح</a>` : ''}
+      ${i.url && !ttl && !body ? `<button class="btn" data-act="pv" data-id="${id}">🔄 معاينة</button>` : ''}
       <button class="btn" data-act="sum" data-id="${id}">${i.sum ? 'إعادة تلخيص' : '✨ لخّص'}</button>
       <button class="btn" data-act="copy" data-id="${id}">نسخ</button>
       <button class="btn" data-act="edit" data-id="${id}">تعديل</button>`;
@@ -258,6 +269,7 @@ function card(i, showLists, mode, k, n) {
       </div>
       ${img ? `<img class="thumb" src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
     </div>
+    ${i.perr && !ttl && !body && !mode ? `<p class="warn">⚠️ ${esc(i.perr)}</p>` : ''}
     ${i.sum ? `<p class="sum">✨ ${esc(i.sum)}</p>` : ''}
     ${i.note ? `<p class="note">📝 ${esc(i.note)}</p>` : ''}
     ${tags ? `<div class="tags">${tags}</div>` : ''}
@@ -367,7 +379,7 @@ function itemSheet(it, defaults) {
     let target;
 
     if (isNew) {
-      const dup = url && S.items.find(x => x.url === url);
+      const dup = url && S.items.find(x => x.url && urlKey(x.url) === urlKey(url));
       if (dup) {
         dup.lists = [...new Set([...dup.lists, ...lists])];
         if (note && !dup.note) dup.note = note;
@@ -595,6 +607,7 @@ document.addEventListener('click', e => {
       break;
     }
     case 'sum': summarize(item); break;
+    case 'pv': enrich(item, true); break;
     case 'filter': V.f = b.dataset.k; drawList(); break;
     case 'edit': if (item) itemSheet(item); break;
     case 'copy':
@@ -683,36 +696,74 @@ async function summarize(it) {
 const GEN = /^(instagram|snapchat|x|twitter|tiktok|facebook|youtube|threads|log ?in|sign ?in)\b/i;
 const enriching = new Set();
 
-async function enrich(it) {
+async function fetchJSON(url) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), 10000);
+  try {
+    const r = await fetch(url, { signal: c.signal });
+    if (r.status === 429) throw new Error('وصلت الحد اليومي للخدمة المجانية');
+    if (!r.ok) throw new Error('الخدمة رجّعت خطأ ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+// تغريدات X / تويتر: واجهة مخصصة تعطي نص التغريدة والصورة
+async function metaX(url) {
+  const m = url.match(/^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([^/?#]+)\/status\/(\d+)/i);
+  if (!m) return null;
+  const j = await fetchJSON('https://api.fxtwitter.com/' + m[1] + '/status/' + m[2]);
+  const t = j && j.tweet;
+  if (!t) return null;
+  const a = t.author || {};
+  let img = '';
+  if (t.media) {
+    const ph = t.media.photos && t.media.photos[0];
+    const vd = t.media.videos && t.media.videos[0];
+    img = (ph && ph.url) || (vd && vd.thumbnail_url) || '';
+  }
+  return { mt: a.name ? a.name + ' (@' + (a.screen_name || m[1]) + ')' : '', desc: t.text || '', img };
+}
+
+// أي رابط ثاني: Microlink
+async function metaGeneric(url) {
+  const j = await fetchJSON('https://api.microlink.io/?url=' + encodeURIComponent(url));
+  if (!j || j.status !== 'success' || !j.data) throw new Error('ما رجّعت الخدمة بيانات');
+  const d = j.data;
+  return { mt: d.title, desc: d.description, img: d.image && d.image.url };
+}
+
+async function enrich(it, manual) {
   if (!it || !it.url || enriching.has(it.id)) return;
   enriching.add(it.id);
+  if (manual) toast('جاري جلب المعاينة…');
   it.pf = Date.now();
-  try {
-    const c = new AbortController();
-    const t = setTimeout(() => c.abort(), 10000);
-    const r = await fetch('https://api.microlink.io/?url=' + encodeURIComponent(it.url), { signal: c.signal });
-    clearTimeout(t);
-    const j = await r.json();
-    if (j && j.status === 'success' && j.data) {
-      const d = j.data;
-      const cl = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-      let mt = cl(d.title), desc = cl(d.description);
-      if (GEN.test(mt) && mt.length < 25) mt = '';
-      if (desc === mt) desc = '';
-      it.mt = mt;
-      it.desc = desc;
-      it.img = d.image && /^https:\/\//i.test(d.image.url || '') ? d.image.url : '';
-    }
-  } catch (e) { /* بدون إنترنت أو انتهى الحد المجاني، نحاول لاحقاً */ }
+  let res = null, err = '';
+  const clean = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  const ok = r => r && (r.mt || r.desc || r.img);
+  try { res = await metaX(it.url); } catch (e) { err = String(e.message || e); }
+  if (!ok(res)) {
+    try { res = await metaGeneric(it.url); } catch (e) { err = String(e.message || err); res = null; }
+  }
+  if (res) {
+    let mt = clean(res.mt), desc = clean(res.desc);
+    if (GEN.test(mt) && mt.length < 25) mt = '';
+    if (desc === mt) desc = '';
+    const img = res.img && /^https:\/\//i.test(res.img) ? res.img : '';
+    if (mt || desc || img) {
+      it.mt = mt; it.desc = desc; it.img = img; delete it.perr;
+    } else { res = null; }
+  }
+  if (!res) it.perr = err || 'ما لقيت معاينة لهذا الرابط';
   enriching.delete(it.id);
   save();
   if ($('#res')) { if (V.n === 'home') drawHome(); else drawList(); }
+  if (manual) toast(res ? 'تم جلب المعاينة ✓' : 'تعذر: ' + String(it.perr).slice(0, 60));
 }
 
 function backfill() {
-  const day = 864e5;
+  const wait = 36e5; // ساعة
   S.items
-    .filter(i => i.url && !i.mt && !i.desc && (!i.pf || Date.now() - i.pf > day))
+    .filter(i => i.url && !i.mt && !i.desc && (!i.pf || Date.now() - i.pf > wait))
     .slice(0, 5)
     .forEach((i, k) => setTimeout(() => enrich(i), k * 1500));
 }
