@@ -99,7 +99,7 @@ function match(i, q) {
   const nq = norm(q.trim());
   if (!nq) return true;
   const ln = i.lists.map(id => (S.lists.find(l => l.id === id) || {}).name || '').join(' ');
-  const hay = norm([i.text, i.url, i.note, platInfo(i.plat).n, ln].join(' '));
+  const hay = norm([i.title, i.mt, i.desc, i.text, i.url, i.note, platInfo(i.plat).n, ln].join(' '));
   return nq.split(/\s+/).every(w => hay.includes(w));
 }
 
@@ -119,8 +119,13 @@ function renderHome(app) {
   drawHome();
 }
 
-function tile(id, icon, name, color, n) {
-  return `<button class="tile" data-act="open" data-id="${esc(id)}" style="--c:${esc(color)}"><span class="em">${icon}</span><b>${esc(name)}</b><small>${n} عنصر</small></button>`;
+function snipOf(i) {
+  const s = i.title || i.mt || i.text || i.desc || (i.url ? host(i.url) : '');
+  return String(s).replace(/\s+/g, ' ').trim().slice(0, 90);
+}
+
+function tile(id, icon, name, color, n, snip) {
+  return `<button class="tile" data-act="open" data-id="${esc(id)}" style="--c:${esc(color)}"><span class="em">${icon}</span><b>${esc(name)}</b><small>${n} عنصر</small>${snip ? `<span class="snip">آخر: ${esc(snip)}</span>` : ''}</button>`;
 }
 
 function drawHome() {
@@ -132,11 +137,12 @@ function drawHome() {
   }
   const cnt = id => S.items.filter(i => i.lists.includes(id)).length;
   const un = S.items.filter(i => !i.lists.length).length;
+  const last = f => { const i = S.items.find(f); return i ? snipOf(i) : ''; };
   r.innerHTML =
     '<div class="grid">' +
-    tile('all', '📚', 'الكل', '#a78bfa', S.items.length) +
-    S.lists.map(l => tile(l.id, l.icon, l.name, l.color, cnt(l.id))).join('') +
-    (un ? tile('none', '📥', 'غير مصنّف', '#94a3b8', un) : '') +
+    tile('all', '📚', 'الكل', '#a78bfa', S.items.length, last(() => true)) +
+    S.lists.map(l => tile(l.id, l.icon, l.name, l.color, cnt(l.id), last(i => i.lists.includes(l.id)))).join('') +
+    (un ? tile('none', '📥', 'غير مصنّف', '#94a3b8', un, last(i => !i.lists.length)) : '') +
     '<button class="tile add" data-act="newlist"><span class="em">＋</span><b>قائمة جديدة</b></button></div>' +
     (S.items.length ? '' : '<p class="empty">ما فيه محفوظات للحين.<br>من أي تطبيق اضغط مشاركة واختر «محفوظاتي»،<br>أو اضغط ＋ والصق نص أو رابط.</p>');
 }
@@ -175,14 +181,23 @@ function drawList() {
 /* ---------- بطاقة عنصر ---------- */
 function card(i, showLists) {
   const p = platInfo(i.plat);
+  const ttl = i.title || i.mt || '';
+  const body = i.text || i.desc || '';
+  const img = i.img && /^https:\/\//i.test(i.img) ? i.img : '';
   const tags = showLists
     ? i.lists.map(id => S.lists.find(l => l.id === id)).filter(Boolean)
         .map(l => `<span class="tag" style="--c:${esc(l.color)}">${l.icon} ${esc(l.name)}</span>`).join('')
     : '';
   return `<article class="card">
     <div class="meta"><span class="badge">${esc(p.n)}</span><span>${fmt(i.ts)}</span></div>
-    ${i.text ? `<p class="txt" data-act="expand">${esc(i.text)}</p>` : ''}
-    ${i.url ? `<p class="lnk">${esc(host(i.url))}</p>` : ''}
+    <div class="cbody">
+      <div class="ctx">
+        ${ttl ? `<p class="ttl">${esc(ttl)}</p>` : ''}
+        ${body ? `<p class="txt" data-act="expand">${esc(body)}</p>` : ''}
+        ${i.url ? `<p class="lnk">${esc(host(i.url))}</p>` : ''}
+      </div>
+      ${img ? `<img class="thumb" src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+    </div>
     ${i.note ? `<p class="note">📝 ${esc(i.note)}</p>` : ''}
     ${tags ? `<div class="tags">${tags}</div>` : ''}
     <div class="acts">
@@ -215,6 +230,8 @@ function itemSheet(it, defaults) {
 
   const sh = sheet(
     `<h2>${isNew ? 'حفظ جديد' : 'تعديل'}</h2>
+     <label>عنوان مختصر (يظهر في القائمة)</label>
+     <input id="f-title" value="${esc(d.title || '')}" placeholder="يتعبّى تلقائياً من الرابط، أو اكتبه بنفسك">
      <label>النص</label>
      <textarea id="f-text" rows="4" placeholder="الصق نص المنشور أو الرسالة">${esc(d.text)}</textarea>
      <label>الرابط</label>
@@ -288,7 +305,9 @@ function itemSheet(it, defaults) {
     if (!text && !url) return toast('اكتب نص أو ضع رابط');
     const plat = platSel.value;
     const note = sh.querySelector('#f-note').value.trim();
+    const title = sh.querySelector('#f-title').value.trim();
     const lists = [...sel];
+    let target;
 
     if (isNew) {
       const dup = url && S.items.find(x => x.url === url);
@@ -298,11 +317,15 @@ function itemSheet(it, defaults) {
         save(); closeSheet(); render();
         return toast('كان محفوظ من قبل، أضفته للقوائم المختارة');
       }
-      S.items.unshift({ id: uid(), text, url, plat, note, lists, ts: Date.now() });
+      target = { id: uid(), text, url, plat, note, title, lists, ts: Date.now() };
+      S.items.unshift(target);
     } else {
-      Object.assign(it, { text, url, plat, note, lists });
+      if (it.url !== url) { delete it.mt; delete it.desc; delete it.img; delete it.pf; }
+      Object.assign(it, { text, url, plat, note, title, lists });
+      target = it;
     }
     save(); closeSheet(); render(); toast('تم الحفظ ✓');
+    if (url) enrich(target);
   };
 }
 
@@ -465,8 +488,47 @@ function handleShare() {
   itemSheet(null, { text: body, url: cleanUrl(url) || url });
 }
 
+/* ================= المعاينة التلقائية من الرابط ================= */
+const GEN = /^(instagram|snapchat|x|twitter|tiktok|facebook|youtube|threads|log ?in|sign ?in)\b/i;
+const enriching = new Set();
+
+async function enrich(it) {
+  if (!it || !it.url || enriching.has(it.id)) return;
+  enriching.add(it.id);
+  it.pf = Date.now();
+  try {
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), 10000);
+    const r = await fetch('https://api.microlink.io/?url=' + encodeURIComponent(it.url), { signal: c.signal });
+    clearTimeout(t);
+    const j = await r.json();
+    if (j && j.status === 'success' && j.data) {
+      const d = j.data;
+      const cl = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      let mt = cl(d.title), desc = cl(d.description);
+      if (GEN.test(mt) && mt.length < 25) mt = '';
+      if (desc === mt) desc = '';
+      it.mt = mt;
+      it.desc = desc;
+      it.img = d.image && /^https:\/\//i.test(d.image.url || '') ? d.image.url : '';
+    }
+  } catch (e) { /* بدون إنترنت أو انتهى الحد المجاني، نحاول لاحقاً */ }
+  enriching.delete(it.id);
+  save();
+  if ($('#res')) { if (V.n === 'home') drawHome(); else drawList(); }
+}
+
+function backfill() {
+  const day = 864e5;
+  S.items
+    .filter(i => i.url && !i.mt && !i.desc && (!i.pf || Date.now() - i.pf > day))
+    .slice(0, 5)
+    .forEach((i, k) => setTimeout(() => enrich(i), k * 1500));
+}
+
 render();
 handleShare();
+backfill();
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
